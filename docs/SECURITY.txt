@@ -1,0 +1,69 @@
+FranchiseFlow ERP Security Overview
+================================================================================
+
+This document outlines the security controls implemented across the FranchiseFlow ERP backend and frontend, alongside remaining operational considerations.
+
+1. Implemented Security Controls
+--------------------------------------------------------------------------------
+
+Authentication & Password Security (server/src/models/User.js, controllers/authController.js)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- Passwords are hashed using bcryptjs with work factor 12 (User.hashPassword).
+- User.passwordHash defines select: false so hashes are never returned by default queries; login and password-change explicitly opt in via .select("+passwordHash") and responses serialize via toSafeObject().
+- Brand Owner accounts cannot be self-registered through public endpoints; they must be created via server/src/scripts/createBrandOwner.js or controlled seeding.
+- Public registration (/api/auth/register-franchise) creates PENDING accounts that cannot sign in until explicitly approved by a Brand Owner.
+- JWTs carry { sub, role, tv } (tokenVersion) and are verified on every protected request; suspended/deactivated users and password-reset flows increment tokenVersion to invalidate existing tokens immediately.
+- Password reset tokens are stored strictly as SHA-256 hashes (passwordResetToken) with a 1-hour expiration.
+
+Multi-Tenant Data Isolation & RBAC (server/src/middleware/auth.js)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- Frontend role checks are purely UX conveniences; every protected backend route enforces authenticate and authorize(...allowedRoles).
+- verifyStoreAccess(user, storeId) queries MongoDB directly and rejects cross-franchise (FRANCHISEE_OWNER) and cross-store (EMPLOYEE) access with HTTP 403 — frontend-supplied franchiseeId or storeId values are never trusted.
+- verifyFranchiseAccess(user, franchiseeId) prevents one franchisee from reading another franchisee's records, sales, or royalties.
+- Employee isolation: GET /api/employees/:id restricts employees to their own profile (403 otherwise); task updates verify task.assignedTo matches req.employeeProfile._id; leave review strictly blocks self-approval (String(leave.userId) === String(req.user._id) -> 403) and requires FRANCHISEE_OWNER or BRAND_OWNER role.
+
+Authoritative Server-Side Financial & Inventory Integrity
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- POS sales (/api/sales) completely ignore client-calculated totals, prices, discounts, and GST amounts; prices and GST rates are queried fresh from Product documents on the server.
+- Purchase order creation (/api/orders) fetches authoritative wholesale prices and GST rates from the centralized Product catalog.
+- Stock deductions and reservations use atomic conditional updates ({ availableQty: { $gte: quantity } }) inside MongoDB replica-set transactions (withTransaction) to eliminate negative inventory and race conditions.
+- Royalty records snapshot royaltyRateUsed at transaction time and enforce a compound unique index ({ saleId, entryType, refundRef }) so duplicate generation is impossible and future rate changes cannot mutate history.
+
+Input Validation, Upload Controls & HTTP Hardening
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- All mutating endpoints validate input strictly with Zod schemas (server/src/validators/schemas.js), rejecting malformed ObjectIds, negative quantities, out-of-range rates, and invalid enums.
+- Multer product image uploads (server/src/middleware/upload.js) allow only image/jpeg, image/png, image/webp, and image/gif with a configurable file size limit (MAX_FILE_SIZE_MB, default 5 MB) and randomized filenames.
+- Helmet sets secure HTTP headers (with crossOriginResourcePolicy: "cross-origin" for serving uploaded product images).
+- CORS allowlists configured client origins explicitly with credentials: true.
+- Rate limiters (server/src/middleware/rateLimiter.js): authLimiter (25/15m prod, 500/15m dev) and apiLimiter (400/15m prod, 3000/15m dev).
+- Environment precedence: server/src/config/env.js uses dotenv.config({ override: true }) so project .env values are never shadowed by unrelated host environment variables.
+- Immutable AuditLog records security and operational events (login/logout, user status, franchise/store decisions, product/warehouse changes, PO lifecycle, sales, refunds, royalty settlements, employee updates).
+
+Socket.IO Security (server/server.js)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- Every WebSocket connection runs JWT verification during the handshake middleware and rejects missing/invalid tokens or non-ACTIVE users.
+- Authenticated sockets only join rooms scoped to their own userId, role, and franchiseeId.
+
+2. Remaining Operational & Security Considerations
+--------------------------------------------------------------------------------
+
++----------------------+---------------------------------------------+---------------------------------------------+
+| Area                 | Current State / Limitation                  | Recommended Future Improvement              |
++----------------------+---------------------------------------------+---------------------------------------------+
+| Client Token Storage | JWT is stored in localStorage /             | Migrate to HttpOnly Secure SameSite cookies |
+|                      | sessionStorage (readable by same-origin JS  | paired with CSRF double-submit tokens for   |
+|                      | if an XSS bug ever occurred).               | hardened browser deployments.               |
++----------------------+---------------------------------------------+---------------------------------------------+
+| Logout Revocation    | POST /api/auth/logout logs the audit event  | Increment user.tokenVersion in logout too   |
+|                      | and clears client storage; it does not      | (or add per-session refresh tokens) for     |
+|                      | increment tokenVersion on the server.       | instant server-side logout invalidation.    |
++----------------------+---------------------------------------------+---------------------------------------------+
+| Rate-Limit Store     | Uses express-rate-limit's default in-memory | Attach a shared Redis store when scaling    |
+|                      | store (resets on restart, single-process).  | horizontally across multiple API instances. |
++----------------------+---------------------------------------------+---------------------------------------------+
+| NoSQL Operator Guard | Zod validates known typed fields, though no | Add recursive $ / . key rejection middleware|
+|                      | global middleware strips $ keys from query  | for defense-in-depth on unvalidated queries.|
++----------------------+---------------------------------------------+---------------------------------------------+
+| Reset Token Exposure | In NODE_ENV=development, /forgot-password   | Ensure production always sets               |
+|                      | returns resetToken in JSON for convenience. | NODE_ENV=production and configures SMTP.    |
++----------------------+---------------------------------------------+---------------------------------------------+

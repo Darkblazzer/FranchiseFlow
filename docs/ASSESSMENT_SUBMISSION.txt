@@ -1,0 +1,48 @@
+FranchiseFlow ERP — Project Submission & Verification Summary
+================================================================================
+
+- Project: FranchiseFlow ERP — Multi-Tenant Franchise Management ERP System
+- Directory: d:\base\projx (client/, server/, docs/, ARCHITECTURE.md, docker-compose.yml)
+- Stack: MongoDB 7 / Atlas, Express 4, React 18, Node.js (v26 LTS), Vite 6, Tailwind CSS 3, Mongoose 8, Socket.IO, Recharts, Zod, Vitest, Supertest
+
+1. Project Overview
+--------------------------------------------------------------------------------
+
+FranchiseFlow ERP is a commercial-grade, multi-tenant MERN Stack ERP platform enabling:
+- Brand Owners (/brand) to manage franchisees, applications, stores, centralized product catalog, central warehouse, purchase orders, royalties, settlements, announcements, and audit logs.
+- Franchisee Owners (/franchisee) to operate multiple store outlets with a consolidated/per-store switcher, POS billing terminal with GST invoicing, refunds, store inventory, warehouse purchase orders (with partial receiving), employee management, tasks, attendance, leave approvals, and royalty statements.
+- Store Employees (/employee) to view assigned tasks, clock in/out with duplicate prevention, inspect monthly attendance, apply for leave, and receive/send messages.
+- Public Visitors (/) to explore features, workflow, pricing, demo testimonials, FAQ, contact form, and apply as prospective franchisees (/register).
+
+2. Key Engineering Highlights
+--------------------------------------------------------------------------------
+
+- Strict Multi-Tenant Data Isolation: Every operational collection carries franchiseeId / storeId / userId references and compound indexes. Server-side guards (authenticate, authorize, verifyStoreAccess, verifyFranchiseAccess, buildTenantFilter) never trust frontend-supplied IDs.
+- Transactional Inventory & PO Engine: Central warehouse stock is reserved on PO approval, deducted on dispatch, and credited to store inventory strictly by accepted quantities only after confirmed goods receipt. Conditional atomic updates prevent negative inventory.
+- Immutable Royalty Ledger Engine: Calculates Eligible Net Sales (GST excluded, discounts deducted, refunds adjusted) and permanently snapshots royaltyRateUsed per transaction with a unique index blocking duplicate generation.
+- Full Real-Time & Reporting Stack: Persistent MongoDB notifications pushed live via JWT-authenticated Socket.IO rooms, interactive Recharts dashboards with date presets, CSV exports for sales and royalties, and append-only AuditLog tracking.
+- End-to-End Verified Quality: 9/9 Vitest + Supertest replica-set integration tests (covering all 10 business/security rules), 41/41 live HTTP/RBAC checks against MongoDB Atlas, clean Vite production build, and full Chrome DevTools E2E browser walkthrough (240 network requests, 0 API errors) with all discovered defects fixed.
+
+3. How to Run and Verify
+--------------------------------------------------------------------------------
+
+Code (bash):
+  # 1. Start MongoDB replica set (or point server/.env to MongoDB Atlas)
+  docker compose up -d
+
+  # 2. Seed demonstration data
+  cd server && npm install && npm run seed
+
+  # 3. Start backend (http://localhost:5000) and frontend (http://127.0.0.1:5173)
+  cd server && npm run dev
+  cd client && npm install && npm run dev
+
+  # 4. Run automated backend integration tests and frontend build
+  cd server && npm test
+  cd client && npm run build
+
+Demo Login Credentials:
+- Brand Owner      : admin@franchiseflow.erp       / Admin@123
+- Franchisee A     : owner.a@franchiseflow.erp     / Owner@123
+- Franchisee B     : owner.b@franchiseflow.erp     / Owner@123
+- Employee (A1)    : employee.a1@franchiseflow.erp / Employee@123

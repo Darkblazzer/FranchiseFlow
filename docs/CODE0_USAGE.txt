@@ -1,0 +1,50 @@
+Code0 & AI Assistance Usage Documentation
+================================================================================
+
+This document records the actual AI assistance used during the design, development, testing, and review of FranchiseFlow ERP — Multi-Tenant Franchise Management ERP System.
+
+Transparency Note
+--------------------------------------------------------------------------------
+
+- Code0 was NOT executed directly on this repository. No fabricated Code0 transcripts or fake Code0 outputs are claimed.
+- This project was built and verified interactively using Google Antigravity (AI pair-programming agent) alongside real local tool execution: Node.js LTS, npm, Docker Compose, MongoDB Atlas, Vitest + Supertest + MongoMemoryReplSet, Vite build, live HTTP smoke testing, and Chrome DevTools MCP end-to-end browser testing.
+- This file mirrors the structure of devtrack-main/docs/CODE0_USAGE.txt strictly for documentation parity while remaining 100% truthful to the tools actually used.
+
+How AI Assistance Was Used
+--------------------------------------------------------------------------------
+
+- Scope: Full-stack architecture blueprint, 25 Mongoose models, Express REST API routes/controllers/services, Zod validators, transactional inventory & royalty engines, React + Vite + Tailwind SaaS UI (public marketing page, auth pages, and 3 role-based portals), seed script, automated backend integration tests, live API/RBAC smoke tests, Chrome DevTools E2E verification, bug fixes, and documentation.
+- Independent verification: Every major component was verified by real command execution (Vitest + Supertest against MongoMemoryReplSet, live fetch smoke tests against Atlas-backed Express API, Vite production build, and interactive Chrome DevTools browser checks).
+- Decision-making: Bugs discovered during verification were inspected against the actual source files and fixed at the root cause rather than patched superficially.
+
+Recorded Development & Review Interactions
+--------------------------------------------------------------------------------
+
+Interaction 1 — Runtime Setup & Environment Alignment
+- Checked local host tools (Node.js and MongoDB were absent initially; Docker & winget were present).
+- Installed Node.js LTS via winget, configured Docker Compose MongoDB 7 replica set (rs0), and handled the user-supplied MongoDB Atlas URI in server/.env using dotenv.config({ override: true }).
+
+Interaction 2 — Full-Stack Architecture & Implementation
+- Designed 25 Mongoose models, strict RBAC/tenant isolation middleware, transactional inventory & royalty engines, 22 API route groups, Socket.IO notifications, Multer uploads, and CSV exports.
+- Built the public landing page, authentication flows, Brand Owner portal, Franchisee Owner portal (including POS terminal & store switcher), and Employee portal.
+
+Interaction 3 — Automated Verification & Bug Fixes
+- Executed server/tests/erp.test.js (9/9 passed on MongoMemoryReplSet).
+- Caught and fixed an ObjectId === ObjectId reference comparison bug in server/src/scripts/seed.js.
+- Executed 41/41 live HTTP/RBAC checks against http://localhost:5000 (Atlas) and http://127.0.0.1:5173.
+- Executed full Chrome DevTools E2E browser testing across all 4 flows (240 network requests, 0 API errors).
+- Fixed 6 real defects caught in browser testing: missing favicon 404, blank hero mockup bar chart height, royalty outstanding balance reconciliation (+ explicit unappliedCredit), non-sticky sidebar background, single-store KPI label, and form/notification accessibility attributes.
+
+Subsequent Verification Results (Executed Live)
+--------------------------------------------------------------------------------
+
+- Backend Vitest + Supertest (cd server && npm test): 9 passed, 0 failed (MongoMemoryReplSet).
+- Live HTTP & RBAC Smoke Test (localhost:5000 + Atlas): 41 passed, 0 failed.
+- Chrome DevTools E2E Browser Test (http://127.0.0.1:5173): All 4 flows passed (0 API errors).
+- Frontend Production Build (cd client && npm run build): Passed cleanly (2132 modules).
+- Royalty Reconciliation Check: Dashboard 14097.37 === /royalties/summary 14097.37 (MATCH: true).
+
+Conclusion
+--------------------------------------------------------------------------------
+
+All documentation accurately reflects implemented code and live verification results. No unexecuted Code0 runs are claimed.

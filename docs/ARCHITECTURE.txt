@@ -1,0 +1,162 @@
+FranchiseFlow ERP Architecture
+================================================================================
+
+This document describes the system architecture, component responsibilities, authentication flow, middleware pipeline, multi-tenant data isolation model, transactional inventory/royalty services, and dashboard aggregation workflow of FranchiseFlow ERP, based directly on the implemented source files.
+
+1. Overall Three-Tier Architecture
+--------------------------------------------------------------------------------
+
+FranchiseFlow ERP is structured as a decoupled, multi-tenant three-tier MERN application:
+
+Diagram (mermaid):
+  flowchart LR
+      Browser["User Browser"] --> Client["Frontend Tier: React 18 + Vite 6 + Tailwind CSS 3 (client/)"]
+      Client -->|"HTTP / JSON + Bearer JWT + WebSocket (Socket.IO)"| Server["Backend Tier: Node.js + Express 4 + Socket.IO (server/)"]
+      Server -->|"Mongoose 8 ODM (Replica Set Transactions)"| DB[("Database Tier: MongoDB 7 / Atlas")]
+
++--------------------------+-------------+--------------------------+------------------------------------------+
+| Tier                     | Directory   | Key Technologies         | Core Responsibilities                    |
++--------------------------+-------------+--------------------------+------------------------------------------+
+| Presentation (Frontend)  | client/     | React 18, Vite 6,        | Renders public marketing site, auth      |
+|                          |             | Tailwind CSS 3, React    | flows, and 3 role-specific dashboards    |
+|                          |             | Router v7, Axios,        | (Brand Owner, Franchisee, Employee),     |
+|                          |             | Recharts, Lucide React,  | multi-store switcher, POS terminal,      |
+|                          |             | React Hook Form,         | live Socket.IO notifications, and        |
+|                          |             | Socket.IO Client, Day.js | reusable UI/table/modal components.      |
++--------------------------+-------------+--------------------------+------------------------------------------+
+| Application (Backend)    | server/     | Node.js (v26 LTS),       | Exposes 22 modular REST API groups with  |
+|                          |             | Express 4, Socket.IO,    | Zod validation, JWT + bcrypt auth,       |
+|                          |             | Mongoose 8, JWT,         | strict multi-tenant ownership checks,    |
+|                          |             | bcryptjs, Zod, Multer,   | transactional inventory & royalty        |
+|                          |             | Nodemailer, Helmet,      | services, Multer uploads, CSV exports,   |
+|                          |             | express-rate-limit,      | audit logging, and real-time socket      |
+|                          |             | Morgan, Compression      | notifications.                           |
++--------------------------+-------------+--------------------------+------------------------------------------+
+| Data (Database)          | MongoDB     | MongoDB 7 (Docker rs0) / | Stores 25 Mongoose collections with      |
+|                          | Atlas /     | MongoDB Atlas +          | unique constraints, compound tenant      |
+|                          | Docker      | Mongoose 8               | indexes, soft archival, and multi-       |
+|                          |             |                          | document replica-set transactions.       |
++--------------------------+-------------+--------------------------+------------------------------------------+
+
+2. Multi-Tenant Business Hierarchy
+--------------------------------------------------------------------------------
+
+Diagram (mermaid):
+  flowchart TD
+      HQ["Brand Owner (BRAND_OWNER) — Global Access"] --> FA["Franchisee A (FRANCHISEE_OWNER)"]
+      HQ --> FB["Franchisee B (FRANCHISEE_OWNER)"]
+      HQ --> WH["Central Warehouse (WH-CENTRAL-01)"]
+      FA --> SA1["Store A1 (ST-MUM-A1)"]
+      FA --> SA2["Store A2 (ST-THN-A2)"]
+      FB --> SB1["Store B1 (ST-BLR-B1)"]
+      FB --> SB2["Store B2 (ST-BLR-B2)"]
+      SA1 --> EA["Employees / POS Sales / Inventory / Attendance / Tasks"]
+      SA2 --> EB["Employees / POS Sales / Inventory / Attendance / Tasks"]
+
+- One Brand Owner manages the global catalog, central warehouse, franchisees, store approvals, purchase orders, royalties, announcements, and audit logs.
+- One Franchisee owns multiple stores and switches between Consolidated view and any individual authorized store via the dashboard header store selector.
+- Employees belong strictly to one assigned store and can only access their own tasks, attendance records, leave requests, and profile.
+
+3. Frontend, Backend & Database Responsibilities
+--------------------------------------------------------------------------------
+
+Frontend (client/src/)
+~~~~~~~~~~~~~~~~~~~~~~
+- API Client (client/src/services/api.js): Configures Axios with VITE_API_URL || "/api", attaches Authorization: Bearer <token> from localStorage or sessionStorage, and dispatches "ff:unauthorized" on unexpected 401 responses to clear expired sessions.
+- Auth & Real-Time Context (client/src/context/AuthContext.jsx): Restores user, franchise, stores, selectedStoreId, employee, and unreadCount via GET /api/auth/me; maintains the authenticated Socket.IO connection for live notification updates; handles login, logout, and store selection persistence.
+- Toast Notifications (client/src/context/ToastContext.jsx): Global non-blocking success/error/info notifications.
+- Layouts & Shared Components:
+  - client/src/layouts/DashboardLayout.jsx: Collapsible dark-navy sidebar, mobile drawer, store switcher (Franchisee), live notification bell dropdown with mark-read controls, profile menu, and password-change modal.
+  - client/src/components/common/: BrandLogo.jsx, DataTable.jsx, Modal.jsx, UI.jsx (PageHeader, StatCard, StatusBadge, EmptyState, ErrorState, LoadingSkeleton, DashboardSkeleton).
+- Route Architecture (client/src/App.jsx): Public routes (/, /login, /register, /forgot-password, /reset-password) and role-guarded portal routes (/brand/*, /franchisee/*, /employee/*) enforced via ProtectedRoute and PublicOnly wrappers.
+
+Backend (server/src/)
+~~~~~~~~~~~~~~~~~~~~~
+- App Factory vs. Server Startup:
+  - server/src/app.js exports createApp() without binding a TCP port, enabling isolated Vitest + Supertest integration tests against MongoMemoryReplSet.
+  - server/src/server.js connects MongoDB, attaches Socket.IO with JWT handshake authentication, joins per-user / per-role / per-franchise rooms, and listens on env.port (default 5000).
+- Configuration & Utilities:
+  - server/src/config/env.js loads .env with dotenv.config({ override: true }) so project-scoped configuration always overrides host environment variables.
+  - server/src/config/db.js detects replica-set support at startup ({ hello: 1 }) and enables transactions automatically.
+  - server/src/utils/transaction.js provides withTransaction() and sessionOpt(), running multi-document ACID transactions on replica sets with clean standalone fallback.
+  - server/src/utils/helpers.js provides generateCode(), generateSlug(), roundMoney(), toCsv(), and getDateRange().
+- Services Layer:
+  - server/src/services/inventoryService.js: Central warehouse & store stock ledger operations.
+  - server/src/services/royaltyService.js: GST-excluded royalty calculation, immutable accruals, refund adjustments, and monthly statements.
+  - server/src/services/notificationService.js & socketService.js: Persistent MongoDB notifications + real-time Socket.IO push.
+  - server/src/services/auditService.js: Non-blocking immutable audit log writes.
+  - server/src/services/emailService.js: Nodemailer SMTP integration with development console fallback.
+
+4. Request-Response Lifecycle & Middleware Pipeline
+--------------------------------------------------------------------------------
+
+Every HTTP request passes through Express middleware in the order registered in server/src/app.js:
+
+Diagram (mermaid):
+  sequenceDiagram
+      participant U as React Client (Axios)
+      participant M as Security & Parse Middleware
+      participant L as Rate Limiter (/api)
+      participant A as Auth & RBAC (authenticate / authorize)
+      participant V as Zod Validator
+      participant C as Controller & Services
+      participant DB as MongoDB (Replica Set)
+
+      U->>M: HTTP Request + Bearer JWT
+      M->>M: helmet -> cors -> compression -> json(5mb) -> urlencoded -> morgan
+      M->>L: /api/* -> apiLimiter (auth routes also hit authLimiter)
+      L->>A: authenticate(): verify JWT -> User lookup -> status ACTIVE & tokenVersion check
+      A-->>V: req.user (+ req.employeeProfile) attached
+      V->>C: Zod schema parse on req.body
+      C->>C: verifyStoreAccess / verifyFranchiseAccess / buildTenantFilter
+      C->>DB: Transactional / scoped MongoDB operation
+      DB-->>C: Result
+      C-->>U: JSON { success, message, data, meta? }
+
+Middleware Execution Order in app.js
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+1. helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } })
+2. cors({ origin: [env.clientUrl, "http://localhost:5173", "http://127.0.0.1:5173"], credentials: true })
+3. compression()
+4. express.json({ limit: "5mb" }) and express.urlencoded({ extended: true })
+5. morgan("dev") (skipped when NODE_ENV === "test")
+6. Static uploads mount at /uploads (serving Multer product images)
+7. apiLimiter on /api/* (skipped in NODE_ENV === "test")
+8. Health endpoint GET /api/health
+9. 22 modular route routers under /api/*
+10. notFoundHandler (404 JSON) and centralized errorHandler (normalizes ZodError, duplicate key 11000 -> 409, CastError -> 400, ValidationError -> 400, MulterError -> 400, and masks internal 500 details outside development)
+
+5. Authentication & Multi-Tenant Authorization Architecture
+--------------------------------------------------------------------------------
+
+1. Token Issuance (server/src/middleware/auth.js -> signToken):
+   - Signs { sub: user._id, role: user.role, tv: user.tokenVersion || 0 } with JWT_SECRET (default expiry 7d).
+   - Returned in JSON login response; client stores in localStorage (rememberMe: true) or sessionStorage.
+2. Token Verification (authenticate):
+   - Reads Authorization: Bearer <token>, verifies signature/expiry, queries User.findById(decoded.sub), enforces decoded.tv === user.tokenVersion, and requires user.status === "ACTIVE".
+   - Loads req.employeeProfile automatically for EMPLOYEE accounts.
+3. Server-Side Tenant Isolation:
+   - verifyStoreAccess(user, storeId): Queries Store and verifies franchiseeId matches user.franchiseeId (FRANCHISEE_OWNER) or _id matches user.assignedStoreId (EMPLOYEE). Never trusts frontend-supplied IDs.
+   - verifyFranchiseAccess(user, franchiseeId): Blocks cross-franchise access with HTTP 403.
+   - buildTenantFilter(user, requested): Constructs strict tenant-scoped MongoDB filters automatically.
+
+6. Core Business Workflows
+--------------------------------------------------------------------------------
+
+1. Franchise Onboarding:
+   Public registration (/api/auth/register-franchise) creates User(PENDING) + FranchiseApplication(PENDING) and notifies Brand Owners. Brand Owner reviews and approves inside a transaction: creates Franchise(ACTIVE, custom royaltyRate), creates initial flagship Store(ACTIVE), activates User(ACTIVE) with franchiseeId, and notifies the applicant.
+
+2. Purchase Order & Stock Synchronization (Transactional):
+   - PENDING: Created by Franchisee; no warehouse or store stock changes.
+   - APPROVED: Brand Owner approves full or partial quantities -> warehouse availableQty decreases, reservedQty increases, InventoryMovement(RESERVED) logged.
+   - DISPATCHED / PARTIALLY_DISPATCHED: Warehouse reservedQty & totalQty decrease, dispatchedQty increases, InventoryMovement(DISPATCHED) logged. Store inventory is NOT increased yet.
+   - RECEIVED / PARTIALLY_RECEIVED: Franchisee confirms accepted/rejected quantities -> StoreInventory availableQty increases strictly by acceptedQty, InventoryMovement(ACCEPTED / REJECTED) logged.
+
+3. POS Sale, Refund & Royalty Engine (Transactional):
+   - Server fetches authoritative product prices & GST rates (ignores client totals).
+   - Atomically deducts StoreInventory (availableQty >= qty guard prevents negative stock).
+   - Saves Sale, SaleItem, Invoice, and immutable RoyaltyRecord (SALE) where Eligible Net Sales = subtotal - discountAmount (GST excluded) and Royalty = Eligible Net Sales * royaltyRateUsed / 100.
+   - Refund restores restockable inventory (RETURNED movement) and inserts an immutable negative RoyaltyRecord (REFUND_ADJUSTMENT) using the original sale's stored royaltyRateUsed.
+
+4. Dashboard Aggregation Workflow:
+   GET /api/reports/dashboard runs parallel role-scoped MongoDB aggregations (sales revenue, monthly sales/royalty trends, franchise/store comparisons, top products, warehouse stock, employee tasks/attendance) with optional date presets (today, yesterday, 7d, 30d, this_month, last_month, or custom startDate/endDate).

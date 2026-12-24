@@ -1,0 +1,37 @@
+FranchiseFlow ERP Known Limitations & Roadmap
+================================================================================
+
+This document separates current implementation limitations, features intentionally excluded from the initial version, and recommended future improvements.
+
+1. Current Limitations
+--------------------------------------------------------------------------------
+
+- Client-Side JWT Storage: Authentication tokens are stored in localStorage / sessionStorage (Bearer header) rather than HttpOnly cookies with CSRF double-submit tokens.
+- Server-Side Logout Revocation: POST /api/auth/logout logs the audit event and clears browser storage, but does not increment user.tokenVersion in MongoDB (unlike suspension, deactivation, and password reset which DO increment tokenVersion).
+- In-Memory Rate Limiter: authLimiter and apiLimiter use express-rate-limit's default MemoryStore. Counters reset on server restart and are not shared across multiple horizontal backend instances.
+- Account-Wide tokenVersion Scope: tokenVersion is stored per User document rather than per device/session token, so changing/resetting password or suspending an account invalidates all active devices simultaneously.
+- No Automated Frontend Test Suite: While the backend has 9/9 Vitest + Supertest integration tests and the app passed a full Chrome DevTools E2E browser walkthrough, client/ does not yet have automated Vitest/React Testing Library or CI Playwright tests.
+- Password-Change Token Rotation: POST /api/auth/change-password updates the hash without incrementing tokenVersion or rejecting reuse of the current password.
+- No Global NoSQL Operator Sanitizer Middleware: Inputs are validated strictly via Zod schemas, but no global recursive middleware currently strips $ / . keys from unvalidated query objects.
+- Public Contact Form Is Local Confirmation Only: The landing page Contact Us form displays an immediate confirmation state without persisting inquiries to MongoDB or sending SMTP mail.
+- Development Password Reset Shortcut: When NODE_ENV !== "production", POST /api/auth/forgot-password returns the raw resetToken in JSON for convenient local testing; production deployments must set NODE_ENV=production and configure SMTP credentials.
+- Single Primary Warehouse: The system currently operates against one primary central warehouse (getPrimaryWarehouse), even though the Warehouse schema supports multiple locations.
+
+2. Deliberately Excluded Features (v1 Scope)
+--------------------------------------------------------------------------------
+
+- Online Payment Gateway Integration (Stripe / Razorpay / PayU): POS payments and royalty settlements are recorded manually (Cash, UPI, Card, Bank Transfer, Cheque, Other) as explicitly specified.
+- Native Mobile Apps (iOS / Android): The Employee and Franchisee dashboards are built as responsive web interfaces rather than separate native apps.
+- PDF Invoice Generation Engine: Invoices support clean browser printing (window.print()), and financial/sales reports export as CSV.
+- Multi-Currency & International Tax Engines: Default currency is INR with configurable Indian GST slabs (0%–28%).
+
+3. Future Improvements
+--------------------------------------------------------------------------------
+
+- Migrate Browser Auth to HttpOnly SameSite Cookies + CSRF Protection (with X-CSRF-Token and Origin checks).
+- Increment tokenVersion on logout and change-password, and reject newPassword === currentPassword.
+- Attach a shared Redis store (rate-limit-redis) for distributed rate limiting.
+- Add global recursive NoSQL operator sanitization middleware across body, query, and params.
+- Add automated frontend unit/component tests (Vitest + React Testing Library) and CI Playwright E2E scripts.
+- Add server-side PDF tax invoice downloads, multi-warehouse transfer orders, automated SMTP email notifications, and contact-form persistence.
+- Code-split frontend route bundles (React.lazy / manualChunks) to reduce the main Vite JS bundle below 500 kB.

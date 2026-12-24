@@ -1,0 +1,167 @@
+FranchiseFlow ERP Database Design
+================================================================================
+
+FranchiseFlow ERP uses MongoDB (MongoDB 7 replica set via Docker Compose or MongoDB Atlas) with Mongoose 8 (server/src/models/). Twenty-five Mongoose models map to twenty-five MongoDB collections supporting strict multi-tenancy, immutable inventory/financial ledgers, and ACID transactions.
+
+1. Core Entity Relationship Diagram
+--------------------------------------------------------------------------------
+
+Diagram (mermaid):
+  erDiagram
+      USER ||--o| FRANCHISE : "owns (ownerUserId)"
+      USER ||--o| EMPLOYEE : "links (userId)"
+      FRANCHISE ||--o{ STORE : "operates (franchiseeId)"
+      STORE ||--o{ EMPLOYEE : "employs (storeId)"
+      STORE ||--o{ STORE_INVENTORY : "holds"
+      WAREHOUSE ||--o{ WAREHOUSE_INVENTORY : "holds"
+      PRODUCT_CATEGORY ||--o{ PRODUCT : "groups"
+      PRODUCT ||--o{ WAREHOUSE_INVENTORY : "stocked in"
+      PRODUCT ||--o{ STORE_INVENTORY : "stocked in"
+      STORE ||--o{ PURCHASE_ORDER : "submits"
+      PURCHASE_ORDER ||--o{ PURCHASE_ORDER_ITEM : "contains"
+      STORE ||--o{ SALE : "records"
+      SALE ||--o{ SALE_ITEM : "contains"
+      SALE ||--|| INVOICE : "generates"
+      SALE ||--o{ ROYALTY_RECORD : "accrues"
+      FRANCHISE ||--o{ ROYALTY_SETTLEMENT : "settles"
+      EMPLOYEE ||--o{ TASK : "assigned"
+      EMPLOYEE ||--o{ ATTENDANCE : "logs"
+      EMPLOYEE ||--o{ LEAVE_APPLICATION : "requests"
+      STORE ||--o{ SHIFT : "schedules"
+
+2. Collection Summary (25 Models)
+--------------------------------------------------------------------------------
+
++----+------------------------+--------------------------------------+----------------------------------------------+
+| #  | Model / File           | Key Fields & References              | Unique Indexes & Important Constraints       |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 1  | User                   | name, email, passwordHash (select:   | email (unique, lowercase, trim)              |
+|    | (User.js)              | false), role, status, franchiseeId,  | Enum roles: BRAND_OWNER, FRANCHISEE_OWNER,   |
+|    |                        | assignedStoreId, tokenVersion,       | EMPLOYEE. bcryptjs hash cost 12.             |
+|    |                        | passwordResetToken/Expires           |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 2  | FranchiseApplication   | applicationNumber, applicantUserId,  | applicationNumber (unique)                   |
+|    | (FranchiseApplication) | businessName, ownerName, city/state, | status: PENDING | APPROVED | REJECTED        |
+|    |                        | investmentBudget, rejectionReason,   |                                              |
+|    |                        | reviewedBy, approvedFranchiseId      |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 3  | Franchise              | franchiseCode, businessName,         | franchiseCode (unique, uppercase)            |
+|    | (Franchise.js)         | ownerUserId, royaltyRate (0..50),    | isArchived (soft archival), status:          |
+|    |                        | gstNumber, status, notes             | ACTIVE | SUSPENDED | INACTIVE                |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 4  | Store                  | storeCode, name, franchiseeId,       | storeCode (unique, uppercase)                |
+|    | (Store.js)             | address, city, state, gstNumber,     | Compound index: { franchiseeId, status }     |
+|    |                        | operatingHours, status, approvedBy   | status: PENDING | ACTIVE | SUSPENDED | REJ   |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 5  | ProductCategory        | name, slug, description, isActive    | slug (unique, lowercase)                     |
+|    | (ProductCategory.js)   |                                      |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 6  | Product                | sku, name, categoryId, price,        | sku (unique, uppercase)                      |
+|    | (Product.js)           | wholesalePrice, gstRate (0..28),     | Text index: { name, sku, description }       |
+|    |                        | hsnCode, unit, imageUrl,             | Soft delete via isArchived & isAvailable     |
+|    |                        | lowStockThreshold, isAvailable       |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 7  | Warehouse              | warehouseCode, name, city, state,    | warehouseCode (unique, uppercase)            |
+|    | (Warehouse.js)         | isPrimary, status                    |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 8  | WarehouseInventory     | warehouseId, productId, totalQty,    | Compound unique: { warehouseId, productId }  |
+|    | (WarehouseInventory)   | availableQty, reservedQty,           | min: 0 guard on all quantity fields          |
+|    |                        | dispatchedQty, lowStockThreshold     |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 9  | StoreInventory         | franchiseeId, storeId, productId,    | Compound unique: { storeId, productId }      |
+|    | (StoreInventory.js)    | availableQty, damagedQty,            | Compound index: { franchiseeId, storeId }    |
+|    |                        | lowStockThreshold                    | min: 0 guard on quantities                   |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 10 | PurchaseOrder          | orderNumber, franchiseeId, storeId,  | orderNumber (unique, uppercase)              |
+|    | (PurchaseOrder.js)     | warehouseId, requestedBy, status,    | Compound index: { franchiseeId, storeId,     |
+|    |                        | subtotal, gstAmount, totalAmount,    | createdAt: -1 }                              |
+|    |                        | dispatchDetails, receiptHistory,     | 9 PO statuses tracked in statusHistory[]     |
+|    |                        | statusHistory                        |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 11 | PurchaseOrderItem      | purchaseOrderId, productId, sku,     | Compound unique: { purchaseOrderId,          |
+|    | (PurchaseOrderItem.js) | unitPrice, gstRate, requestedQty,    | productId }                                  |
+|    |                        | approvedQty, dispatchedQty,          |                                              |
+|    |                        | receivedQty, rejectedQty             |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 12 | InventoryMovement      | scope (WAREHOUSE | STORE),           | Indexes: { storeId, productId, createdAt }   |
+|    | (InventoryMovement.js) | warehouseId, franchiseeId, storeId,  | and { warehouseId, productId, createdAt }    |
+|    |                        | productId, type, quantity,           | Immutable ledger (RECEIVED, RESERVED,        |
+|    |                        | balanceAfter, referenceType/Id/Num,  | RELEASED, DISPATCHED, ACCEPTED, REJECTED,    |
+|    |                        | performedBy                          | SOLD, RETURNED, DAMAGED, ADJUSTED)           |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 13 | Sale                   | transactionId, invoiceNumber,        | transactionId (unique, uppercase)            |
+|    | (Sale.js)              | franchiseeId, storeId,               | Indexes: { franchiseeId, storeId, createdAt }|
+|    |                        | cashierUserId, subtotal, discount,   | { status, createdAt }                        |
+|    |                        | taxableAmount, gstAmount,            | paymentMethod: CASH | UPI | CARD | OTHER     |
+|    |                        | totalAmount, refunded*Amount,        | Embedded refunds[] audit array               |
+|    |                        | status, royaltyRateSnapshot          |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 14 | SaleItem               | saleId, productId, sku, productName, | Index: { saleId }                            |
+|    | (SaleItem.js)          | quantity, refundedQty, unitPrice,    | Stores immutable price/GST snapshot per line |
+|    |                        | gstRate, lineSubtotal, taxableAmount,|                                              |
+|    |                        | gstAmount, lineTotal                 |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 15 | Invoice                | invoiceNumber, saleId, franchiseeId, | invoiceNumber (unique), saleId (unique 1:1)  |
+|    | (Invoice.js)           | storeId, subtotal, discountAmount,   | status: ISSUED | PARTIALLY_REFUNDED |        |
+|    |                        | taxableAmount, gstAmount, total,     | REFUNDED | CANCELLED                         |
+|    |                        | paymentMethod, status, issuedAt      |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 16 | RoyaltyRecord          | referenceCode, franchiseeId,         | referenceCode (unique)                       |
+|    | (RoyaltyRecord.js)     | storeId, saleId, entryType (SALE |   | Compound unique: { saleId, entryType,        |
+|    |                        | REFUND_ADJUSTMENT), refundRef,       | refundRef } (blocks duplicate generation)    |
+|    |                        | period (YYYY-MM), eligibleNetSales,  | Stores exact royaltyRateUsed snapshot        |
+|    |                        | gstExcluded, royaltyRateUsed,        |                                              |
+|    |                        | royaltyAmount                        |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 17 | RoyaltySettlement      | settlementNumber, franchiseeId,      | settlementNumber (unique)                    |
+|    | (RoyaltySettlement.js) | period, amountPaid, paymentMethod,   | Index: { franchiseeId, period, createdAt }   |
+|    |                        | referenceNumber, paymentDate,        |                                              |
+|    |                        | recordedBy                           |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 18 | Employee               | employeeCode, userId, franchiseeId,  | employeeCode (unique), userId (unique 1:1)   |
+|    | (Employee.js)          | storeId, name, email, designation,   | Compound index: { franchiseeId, storeId,     |
+|    |                        | department, salary, joiningDate,     | status }                                     |
+|    |                        | status, isArchived                   |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 19 | Task                   | franchiseeId, storeId, assignedTo,   | Compound index: { franchiseeId, storeId,     |
+|    | (Task.js)              | assignedBy, title, priority,         | status }                                     |
+|    |                        | startDate, dueDate, status,          | Auto-marks OVERDUE past dueDate on fetch     |
+|    |                        | completionRemarks, completedAt       |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 20 | Attendance             | franchiseeId, storeId, employeeId,   | Compound unique: { employeeId, date }        |
+|    | (Attendance.js)        | userId, date (YYYY-MM-DD), clockIn,  | (prevents duplicate check-in per day)        |
+|    |                        | clockOut, workMinutes, status        | Index: { storeId, date }                     |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 21 | LeaveApplication       | franchiseeId, storeId, employeeId,   | Compound index: { franchiseeId, storeId,     |
+|    | (LeaveApplication.js)  | userId, leaveType, startDate,        | status }                                     |
+|    |                        | endDate, totalDays, reason, status,  |                                              |
+|    |                        | reviewedBy, reviewedAt, reviewNotes  |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 22 | Shift                  | franchiseeId, storeId, name,         | Indexes: franchiseeId, storeId               |
+|    | (Shift.js)             | startTime, endTime, days[],          |                                              |
+|    |                        | assignedEmployees[], isActive        |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 23 | Notification           | recipientUserId, franchiseeId,       | Compound index: { recipientUserId, isRead,   |
+|    | (Notification.js)      | storeId, type, title, message, link, | createdAt: -1 }                              |
+|    |                        | metadata, isRead, readAt             |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 24 | Message                | kind (ANNOUNCEMENT | DIRECT |        | Index: { kind, createdAt: -1 }               |
+|    | (Message.js)           | SUPPORT), scope, senderId,           |                                              |
+|    |                        | recipientUserId, franchiseeId,       |                                              |
+|    |                        | storeId, subject, body, priority,    |                                              |
+|    |                        | status                               |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+| 25 | AuditLog               | actorId, actorEmail, actorRole,      | Index: { createdAt: -1 }                     |
+|    | (AuditLog.js)          | action, resourceType, resourceId,    | Append-only immutable trail                  |
+|    |                        | franchiseeId, storeId, summary,      |                                              |
+|    |                        | metadata, ipAddress                  |                                              |
++----+------------------------+--------------------------------------+----------------------------------------------+
+
+3. Data Integrity & Soft Archival Design
+--------------------------------------------------------------------------------
+
+- Immutable Financial & Stock History: RoyaltyRecord, RoyaltySettlement, Invoice, Sale, InventoryMovement, and AuditLog records are never deleted or overwritten. Refunds create compensating REFUND_ADJUSTMENT rows with negative amounts using the original sale's snapshotted royaltyRateUsed.
+- Soft Deletion: Franchise, Store, Product, and Employee use isArchived flags rather than destructive deletes so historical reports remain referentially intact.
+- Atomic Stock Guards: All stock deductions use conditional findOneAndUpdate queries (e.g., { availableQty: { $gte: quantity } }) inside MongoDB sessions to prevent negative inventory under concurrent requests.
+- Replica-Set Transactions: Multi-document operations (franchise approval, PO creation/approval/dispatch/receipt/cancel, POS checkout, sale refund, employee creation) run inside withTransaction() (server/src/utils/transaction.js).
+- Unapplied Overpayment Credit: Royalty summary totals compute net outstanding = max(0, sum(generated) - sum(paid)) and explicitly surface unappliedCredit when an earlier monthly period has been overpaid.

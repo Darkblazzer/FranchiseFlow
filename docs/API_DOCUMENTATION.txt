@@ -1,0 +1,185 @@
+FranchiseFlow ERP API Documentation
+================================================================================
+
+This document details every implemented HTTP endpoint in server/src/app.js and server/src/routes/.
+
+- Base URL (Local Development): http://localhost:5000
+- Content Type: application/json (JSON body limit: 5mb; multipart/form-data on product image upload)
+- Authentication: Authorization: Bearer <jwt_token> header
+- Standard Success Format: { "success": true, "message": "...", "data": ..., "meta": ... (optional) }
+- Standard Error Format: { "success": false, "message": "<reason>", "details": [...] (optional Zod errors) }
+- Pagination Query Params (list endpoints): page (default 1), limit (default 20–50, max 100)
+
+1. System & Health
+--------------------------------------------------------------------------------
+
+GET /api/health
+- Access: Public (excluded from apiLimiter checks? Included in general response; returns OK)
+- Response (200 OK):
+
+  Code (json):
+    {
+      "success": true,
+      "service": "FranchiseFlow ERP API",
+      "status": "OK",
+      "timestamp": "2026-12-24T10:46:25.126Z"
+    }
+
+2. Authentication (/api/auth)
+--------------------------------------------------------------------------------
+
+Rate limits (skipped when NODE_ENV === "test"):
+- authLimiter: 25 requests / 15 min in production (500 in dev) on login, register-franchise, forgot/reset password.
+- apiLimiter: 400 requests / 15 min in production (3000 in dev) on /api/*.
+
+- POST /api/auth/login (Public, authLimiter, loginSchema)
+  Body: { email, password, rememberMe? }
+  Returns 200 with { token, user, franchise, stores, employee }. Rejects PENDING/REJECTED/SUSPENDED accounts with 403.
+- POST /api/auth/register-franchise (Public, authLimiter, registerFranchiseSchema)
+  Body: { ownerName, email, password (min 8), phone, businessName, city, state, proposedAddress, investmentBudget?, experienceSummary? }
+  Creates User(PENDING) + FranchiseApplication(PENDING), notifies Brand Owners. Returns 201.
+- POST /api/auth/forgot-password (Public, authLimiter) — generates SHA-256 hashed reset token (1h expiry); returns raw resetToken only in development.
+- POST /api/auth/reset-password (Public, authLimiter) — validates token hash & expiry, updates passwordHash, increments tokenVersion.
+- GET /api/auth/me (Private) — returns { user, franchise, stores, employee }.
+- POST /api/auth/logout (Private) — writes USER_LOGOUT audit log and returns 200.
+- POST /api/auth/change-password (Private) — verifies currentPassword, updates passwordHash (min 8 chars).
+
+3. Users & Organization (/api/users, /api/franchise-applications, /api/franchises, /api/stores)
+--------------------------------------------------------------------------------
+
+Users (/api/users — BRAND_OWNER only)
+- GET /api/users — filter by role, status, search (paginated).
+- PATCH /api/users/:id/status — Body: { status }. Increments tokenVersion when suspending/deactivating.
+
+Franchise Applications (/api/franchise-applications — BRAND_OWNER only)
+- GET /api/franchise-applications — filter by status, search (paginated).
+- GET /api/franchise-applications/:id — full application detail.
+- POST /api/franchise-applications/:id/review — Body: { decision: "APPROVE" | "REJECT", royaltyRate?, initialStoreName?, rejectionReason? }. Transactional approval creates Franchise + flagship Store and activates applicant User.
+
+Franchises (/api/franchises — BRAND_OWNER, FRANCHISEE_OWNER own only)
+- GET /api/franchises — enriched with storeCount, activeStoreCount, employeeCount, totalSales, royaltyGenerated.
+- GET /api/franchises/:id — verifies franchise ownership; returns franchise, stores, and metrics.
+- PATCH /api/franchises/:id (BRAND_OWNER only) — updates business info, royaltyRate (0..50, applies to future sales only), status (syncs owner User status & tokenVersion).
+
+Stores (/api/stores — all authenticated roles, tenant-scoped)
+- GET /api/stores — enriched with employeeCount, revenue, salesCount, inventoryUnits, skuCount.
+- GET /api/stores/:id — verifies store ownership; returns store, employees, inventory, recentSales, metrics.
+- POST /api/stores (BRAND_OWNER creates ACTIVE; FRANCHISEE_OWNER submits PENDING request).
+- PATCH /api/stores/:id (BRAND_OWNER, FRANCHISEE_OWNER own store) — update store profile fields.
+- PATCH /api/stores/:id/status (BRAND_OWNER only) — Body: { status: "ACTIVE" | "SUSPENDED" | "REJECTED", rejectionReason? }.
+
+4. Catalog, Warehouse & Store Inventory
+--------------------------------------------------------------------------------
+
+Categories (/api/categories)
+- GET /api/categories — all categories with active productCount.
+- POST /api/categories (BRAND_OWNER) — creates category with auto-generated slug.
+- PATCH /api/categories/:id (BRAND_OWNER) — updates category.
+- DELETE /api/categories/:id (BRAND_OWNER) — blocked with 400 if active products reference it.
+
+Products (/api/products)
+- GET /api/products — filter by categoryId, search, isAvailable, optional storeId (adds storeAvailableQty). Non-owners see available products only.
+- GET /api/products/:id — product detail + primary warehouse stock record.
+- POST /api/products (BRAND_OWNER, multipart/form-data field "image" optional) — creates product + WarehouseInventory record + optional initialStock movement.
+- PATCH /api/products/:id (BRAND_OWNER, multipart optional) — updates product details / image.
+- DELETE /api/products/:id (BRAND_OWNER) — soft archives (isArchived: true, isAvailable: false).
+
+Central Warehouse (/api/warehouse)
+- GET /api/warehouse/availability (BRAND_OWNER, FRANCHISEE_OWNER) — available quantities for orderable SKUs.
+- GET /api/warehouse/overview (BRAND_OWNER) — primary warehouse metadata, summary KPIs, SKU stock rows.
+- GET /api/warehouse/movements (BRAND_OWNER) — paginated warehouse InventoryMovement ledger.
+- POST /api/warehouse/adjust (BRAND_OWNER) — Body: { productId, deltaQty (!= 0), type: "RECEIVED" | "ADJUSTED" | "DAMAGED", note? }. Blocks negative stock.
+
+Store Inventory (/api/inventory — tenant-scoped)
+- GET /api/inventory — filter by storeId, lowStockOnly, search; returns items + meta.summary.
+- GET /api/inventory/movements — paginated store-scoped InventoryMovement ledger.
+- POST /api/inventory/damaged (BRAND_OWNER, FRANCHISEE_OWNER) — moves qty from availableQty to damagedQty with DAMAGED ledger entry.
+
+5. Purchase Orders (/api/orders — BRAND_OWNER, FRANCHISEE_OWNER)
+--------------------------------------------------------------------------------
+
+- GET /api/orders — filter by storeId, status, search (paginated with attached line items).
+- GET /api/orders/:id — full PO details, dispatchDetails, receiptHistory, statusHistory, items.
+- POST /api/orders — Body: { storeId, notes?, items: [{ productId, requestedQty }] }. Authoritative wholesale pricing fetched server-side. No stock change yet.
+- POST /api/orders/:id/approve (BRAND_OWNER) — Body: { items: [{ productId, approvedQty }], note? }. Atomically reserves warehouse stock (InventoryMovement RESERVED).
+- POST /api/orders/:id/reject (BRAND_OWNER) — Body: { rejectionReason }.
+- POST /api/orders/:id/dispatch (BRAND_OWNER) — Body: { carrier?, trackingNumber?, notes?, items: [{ productId, dispatchQty }] }. Deducts reserved & total warehouse stock; does NOT credit store stock yet.
+- POST /api/orders/:id/receive (FRANCHISEE_OWNER own store, BRAND_OWNER) — Body: { notes?, items: [{ productId, acceptedQty, rejectedQty }] }. Supports partial receiving; credits StoreInventory strictly by acceptedQty.
+- POST /api/orders/:id/cancel — Franchisee can cancel PENDING only; Brand Owner can cancel PENDING or APPROVED (auto-releases warehouse reservation).
+
+6. POS Sales, Invoices & Royalties
+--------------------------------------------------------------------------------
+
+Sales (/api/sales — tenant-scoped)
+- GET /api/sales — filter by storeId, status, paymentMethod, search, date preset/range.
+- GET /api/sales/:id — returns { sale, items, invoice }.
+- POST /api/sales — Body: { storeId, customerName?, customerPhone?, discountPercent?, paymentMethod, paymentReference?, notes?, items: [{ productId, quantity }] }. Server calculates subtotal, discount, GST, total; transactionally deducts StoreInventory, saves Sale/SaleItem/Invoice, accrues immutable RoyaltyRecord, and checks low-stock alerts.
+- POST /api/sales/:id/refund (BRAND_OWNER, FRANCHISEE_OWNER) — Body: { reason, restock?, items: [{ productId, quantity }] }. Updates refunded amounts/status, optionally restocks StoreInventory, and inserts negative REFUND_ADJUSTMENT RoyaltyRecord using original royaltyRateUsed.
+
+Invoices (/api/invoices — tenant-scoped)
+- GET /api/invoices — paginated invoices list with search.
+- GET /api/invoices/:id — full invoice with store, franchisee, sale, and line items.
+
+Royalties (/api/royalties — BRAND_OWNER, FRANCHISEE_OWNER own only)
+- GET /api/royalties/summary — returns { totals: { eligibleNetSales, royaltyGenerated, amountPaid, outstandingAmount, unappliedCredit }, statements, byStore }.
+- GET /api/royalties/records — paginated immutable RoyaltyRecord ledger.
+- GET /api/royalties/settlements — settlement payment history.
+- POST /api/royalties/settlements (BRAND_OWNER) — Body: { franchiseeId, period (YYYY-MM), amountPaid, paymentMethod, referenceNumber?, paymentDate?, notes? }.
+- GET /api/royalties/export — streams downloadable CSV royalty report.
+
+7. Employees, Tasks, Attendance, Leaves & Shifts
+--------------------------------------------------------------------------------
+
+Employees (/api/employees)
+- GET /api/employees — Brand/Franchisee list scoped by tenant (+ task & attendance counts); Employee sees own record only.
+- GET /api/employees/:id — Employee blocked with 403 on other employees' IDs.
+- POST /api/employees (BRAND_OWNER, FRANCHISEE_OWNER) — transactionally creates User(EMPLOYEE) + Employee record assigned to store.
+- PATCH /api/employees/:id (BRAND_OWNER, FRANCHISEE_OWNER) — updates profile, store assignment, or status (deactivation increments tokenVersion).
+
+Tasks (/api/tasks)
+- GET /api/tasks — auto-marks past-due PENDING/IN_PROGRESS tasks as OVERDUE; Employee sees own tasks only.
+- POST /api/tasks (BRAND_OWNER, FRANCHISEE_OWNER) — verifies assignee belongs to store; sends TASK_ASSIGNED notification.
+- PATCH /api/tasks/:id/status — Employee can update ONLY own assigned tasks; notifies owner on COMPLETED.
+- DELETE /api/tasks/:id (BRAND_OWNER, FRANCHISEE_OWNER).
+
+Attendance (/api/attendance)
+- GET /api/attendance — filter by month (YYYY-MM), date, storeId, employeeId; includes meta.summary and employee meta.todayRecord.
+- POST /api/attendance/clock-in (EMPLOYEE) — prevents duplicate daily check-in (409); marks LATE after 09:30 AM.
+- POST /api/attendance/clock-out (EMPLOYEE) — requires active clock-in; computes workMinutes and HALF_DAY if < 240 min.
+
+Leave Applications (/api/leaves)
+- GET /api/leaves — Employee sees own only; owners see store/franchise requests.
+- POST /api/leaves (EMPLOYEE) — creates PENDING request and notifies franchisee owners.
+- POST /api/leaves/:id/review (BRAND_OWNER, FRANCHISEE_OWNER) — strictly forbids self-approval (403); approving auto-populates LEAVE Attendance entries.
+
+Shifts (/api/shifts)
+- GET /api/shifts — Employee sees assigned shifts only.
+- POST /api/shifts, PATCH /api/shifts/:id, DELETE /api/shifts/:id (BRAND_OWNER, FRANCHISEE_OWNER).
+
+8. Notifications, Messaging, Reports & Audit Logs
+--------------------------------------------------------------------------------
+
+- GET /api/notifications — returns up to 50 recent notifications + unreadCount.
+- PATCH /api/notifications/:id/read, PATCH /api/notifications/read-all.
+- GET /api/messages, POST /api/messages — global announcements (BRAND_OWNER only for ALL_FRANCHISEES), direct messages, and support requests.
+- PATCH /api/messages/:id/resolve (BRAND_OWNER) — marks support ticket RESOLVED.
+- GET /api/reports/dashboard — role-scoped KPIs, charts, and recent activity (supports preset: today | yesterday | 7d | 30d | this_month | last_month or startDate/endDate).
+- GET /api/reports/sales/export (BRAND_OWNER, FRANCHISEE_OWNER) — streams downloadable CSV sales report.
+- GET /api/audit-logs (BRAND_OWNER) — paginated immutable audit events.
+
+9. Standard Error Status Codes
+--------------------------------------------------------------------------------
+
++--------+----------------------------------------------------------------------------------+
+| Status | Meaning / Trigger                                                                |
++--------+----------------------------------------------------------------------------------+
+| 400    | Zod validation error, invalid ObjectId (CastError), invalid workflow transition, |
+|        | insufficient stock, or Multer file error.                                        |
+| 401    | Missing, malformed, expired, or invalidated Bearer JWT.                          |
+| 403    | Role denied, cross-tenant store/franchise access, cross-employee access,         |
+|        | self-approval attempt, or non-ACTIVE account.                                    |
+| 404    | Unmatched route or resource not found / archived.                                |
+| 409    | Duplicate unique key (email, SKU, storeCode, daily clock-in).                    |
+| 429    | authLimiter or apiLimiter threshold exceeded.                                    |
+| 500    | Unexpected server error (stack trace hidden outside NODE_ENV=development).       |
++--------+----------------------------------------------------------------------------------+

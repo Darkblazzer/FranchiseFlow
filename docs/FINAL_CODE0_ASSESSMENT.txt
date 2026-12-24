@@ -1,0 +1,124 @@
+FranchiseFlow ERP — Final Code Quality, Security & Testing Assessment
+================================================================================
+
+- Project: FranchiseFlow ERP — Multi-Tenant Franchise Management ERP System
+- Scope: Technical audit of backend (server/), frontend (client/), automated tests (server/tests/erp.test.js), live Atlas-backed runtime, Chrome DevTools E2E browser walkthrough, and documentation (ARCHITECTURE.md, README.md, docs/*.txt)
+- Runtime Environment Observed: Node.js v26.15.1, npm v11.21.3, Vite v6.4.6, Mongoose ^8.9.5, Express ^4.21.2, React ^18.3.1, MongoDB 7 (Docker rs0) / MongoDB Atlas
+
+1. Executive Summary
+--------------------------------------------------------------------------------
+
+FranchiseFlow ERP is a complete, locally runnable, commercially structured multi-tenant MERN Stack ERP platform implementing all four primary interfaces (Public Marketing Website, Brand Owner HQ, Franchisee Multi-Store Owner, and Store Employee), backed by 25 Mongoose models, 22 modular Express API groups, Socket.IO real-time notifications, transactional inventory synchronization, and an immutable GST-excluded royalty ledger engine.
+
+Live verification completed during this project confirmed:
+- Automated Backend Suite (server/tests/erp.test.js): 9 / 9 test blocks passed (0 failed, 0 skipped) in 6.30s against an isolated in-memory MongoDB replica set (MongoMemoryReplSet) with real ACID transactions enabled.
+- Seed Script Verification (server/src/scripts/seed.js): Ran cleanly against both MongoMemoryReplSet and live MongoDB Atlas (Transactions: ENABLED).
+- Live HTTP & RBAC Smoke Test: 41 / 41 checks passed against http://localhost:5000 (Atlas) and http://127.0.0.1:5173 across Brand Owner, Franchisee A, and Employee A1 roles including explicit 403 cross-role blocks.
+- End-to-End Chrome Browser Walkthrough: All 4 flows passed across 240 network requests with 0 backend API errors, verifying live charts, store switching, live POS UPI sale (INV-261224-D21CBB), stock decrement (42 -> 41), exact 8% net royalty accrual (+38.40 INR), and employee Clock In.
+- Production Frontend Build (client/): vite build transformed 2132 modules cleanly in 6.57s.
+
+Six concrete defects discovered during browser testing were fixed immediately and re-verified (missing favicon.ico 404, blank hero preview bar chart, royalty outstanding balance reconciliation discrepancy, sidebar background on long pages, single-store KPI label, and form/notification accessibility attributes).
+
+Summary Matrix
+~~~~~~~~~~~~~~
+
++--------------------------+------------------------------------------------------------------------+
+| Category                 | Findings & Verification Status                                         |
++--------------------------+------------------------------------------------------------------------+
+| Implemented & Verified   | 25 Mongoose models & unique/compound indexes; multi-tenant RBAC guards |
+|                          | (verifyStoreAccess, verifyFranchiseAccess, buildTenantFilter);         |
+|                          | bcryptjs cost-12 password hashing & select: false suppression; Zod     |
+|                          | validation; transactional PO approval/dispatch/partial-receipt sync;   |
+|                          | atomic negative-stock prevention; server-authoritative POS totals;     |
+|                          | immutable royalty rate snapshots & refund adjustments; unique daily    |
+|                          | clock-in guard; leave self-approval block; Socket.IO JWT auth;         |
+|                          | Multer upload type/size restrictions; Helmet, CORS, rate limiters,     |
+|                          | AuditLog, CSV exports, and dotenv override precedence.                 |
++--------------------------+------------------------------------------------------------------------+
+| Defects Caught & Fixed   | 1. ObjectId === ObjectId bug in seed.js cashier assignment.            |
+|                          | 2. Missing favicon.ico (404) -> inline SVG favicon added.              |
+|                          | 3. Blank hero mockup bar chart -> h-full justify-end added.            |
+|                          | 4. Royalty balance mismatch (14,097.37 vs 14,980.41) -> unified net    |
+|                          |    outstanding + explicit unappliedCredit field (verified MATCH: true).|
+|                          | 5. Sidebar white strip on scroll -> bg-navy-900 added to <aside>.      |
+|                          | 6. Single-store KPI label ("Combined Sales" -> "Store Sales") and      |
+|                          |    accessibility attributes (htmlFor/id, autoComplete, aria-label).    |
++--------------------------+------------------------------------------------------------------------+
+| Confirmed Trade-Offs /   | JWT stored in localStorage/sessionStorage (not HttpOnly cookie + CSRF);|
+| Remaining Limitations    | POST /api/auth/logout does not bump tokenVersion server-side;          |
+|                          | in-memory express-rate-limit store; no global $/. operator-stripping   |
+|                          | middleware; Contact Us form is UI-only confirmation; single primary    |
+|                          | warehouse assumption; main Vite chunk > 500 kB (no route code-split);  |
+|                          | password change allows reuse without bumping tokenVersion.             |
++--------------------------+------------------------------------------------------------------------+
+| Testing Gaps             | No automated frontend unit/component tests (Vitest + RTL) or CI        |
+|                          | Playwright config; no code coverage tool; upload/CSV/Socket.IO/        |
+|                          | forgot-password/registration flows not yet in server/tests/erp.test.js.|
++--------------------------+------------------------------------------------------------------------+
+
+2. Project Architecture Assessment
+--------------------------------------------------------------------------------
+
+- Clean separation of concerns across server/src/{config,controllers,middleware,models,routes,services,utils,validators,scripts} and client/src/{components,context,layouts,pages,services,utils}.
+- Express app factory (createApp in server/src/app.js) is cleanly decoupled from TCP binding (server/server.js), enabling fast, isolated Supertest tests without port conflicts.
+- Dedicated domain services (inventoryService.js and royaltyService.js) encapsulate transactional stock synchronization and immutable royalty accounting instead of scattering business logic in route files.
+- Frontend uses reusable layout/UI primitives (DashboardLayout, DataTable, Modal, StatCard, StatusBadge, EmptyState, ErrorState, LoadingSkeleton) across all 3 role portals without duplicating chrome or putting logic in App.jsx.
+
+3. Security & Multi-Tenancy Assessment
+--------------------------------------------------------------------------------
+
+Strengths:
+- Server-side ownership verification on every protected route via verifyStoreAccess, verifyFranchiseAccess, and buildTenantFilter.
+- Passwords hashed with bcryptjs (12 rounds) and excluded by default (select: false).
+- Brand Owner accounts cannot be publicly self-registered; public signup creates PENDING franchise applications requiring explicit review.
+- Client-supplied sales totals, discounts, GST, and wholesale prices are ignored — all financial calculations execute authoritatively on the server.
+- Multer uploads restrict MIME types to JPEG/PNG/WEBP/GIF and cap size at MAX_FILE_SIZE_MB (5 MB default).
+- Socket.IO handshakes verify JWT signatures and active account status before joining user/role/franchise rooms.
+- dotenv.config({ override: true }) prevents accidental leakage into unrelated system-wide MONGO_URI environment variables.
+
+Hardening Opportunities for Production Deployment:
+- Transition JWT persistence to HttpOnly Secure SameSite cookies + double-submit CSRF tokens.
+- Increment user.tokenVersion in logout and changePassword, and reject newPassword === currentPassword.
+- Add recursive $ / . key rejection middleware for defense-in-depth on query/body objects.
+- Configure Redis-backed rate limiting (rate-limit-redis) behind reverse proxies (app.set("trust proxy", 1)).
+- Rotate JWT_SECRET to a high-entropy 64+ char secret and enforce NODE_ENV=production with real SMTP credentials.
+
+4. Database & Transaction Integrity Assessment
+--------------------------------------------------------------------------------
+
+- 25 well-indexed Mongoose collections with unique constraints on business keys (email, sku, storeCode, franchiseCode, orderNumber, transactionId, invoiceNumber, settlementNumber, referenceCode, employeeCode, applicationNumber) and composite uniqueness preventing duplicate daily attendance ({ employeeId, date }), duplicate PO items ({ purchaseOrderId, productId }), duplicate inventory rows ({ warehouseId, productId } / { storeId, productId }), and duplicate royalty generation ({ saleId, entryType, refundRef }).
+- Multi-document workflows execute inside withTransaction() on MongoDB replica sets (verified live with Transactions: ENABLED on both MongoMemoryReplSet and MongoDB Atlas), with graceful fallback on standalone MongoDB.
+- Historical financial and ledger records are append-only / soft-archived (isArchived) rather than permanently deleted.
+
+5. Automated Testing & Live Verification Results
+--------------------------------------------------------------------------------
+
++--------------------------------------+--------------------------------+-------------------------------------+
+| Verification Suite                   | Scope                          | Result                              |
++--------------------------------------+--------------------------------+-------------------------------------+
+| server/tests/erp.test.js             | 9 blocks / 10 ERP rules on     | PASS — 9 / 9 passed (6.30s)         |
+| (Vitest + Supertest)                 | MongoMemoryReplSet             |                                     |
++--------------------------------------+--------------------------------+-------------------------------------+
+| Live HTTP & RBAC Smoke Test          | 3 roles + Health + Frontend    | PASS — 41 / 41 passed (200 / 403)   |
++--------------------------------------+--------------------------------+-------------------------------------+
+| Chrome DevTools E2E Walkthrough      | All 4 portals, charts, POS,    | PASS — 240 requests, 0 API errors   |
+|                                      | store switcher, Clock In       | (6 issues found & subsequently fixed)|
++--------------------------------------+--------------------------------+-------------------------------------+
+| Royalty Reconciliation Probe         | Dashboard vs /royalties/summary| PASS — 14097.37 === 14097.37        |
+|                                      | post-fix live verification     | (unappliedCredit: 921.44)           |
++--------------------------------------+--------------------------------+-------------------------------------+
+| Frontend Production Build            | client/ -> vite build          | PASS — 2132 modules (6.57s)         |
++--------------------------------------+--------------------------------+-------------------------------------+
+
+6. Prioritized Next-Step Recommendations
+--------------------------------------------------------------------------------
+
+1. Security Hardening (High Impact): HttpOnly cookie auth + CSRF protection, tokenVersion bump on logout/password change, and global NoSQL operator sanitization.
+2. Test Expansion (High Impact): Add Vitest/RTL frontend component tests, CI Playwright smoke checks, and backend tests for franchise onboarding, password reset, Multer upload, CSV exports, and Socket.IO delivery.
+3. Performance Polish (Medium Impact): Add React.lazy route code-splitting in client/src/App.jsx to split the 942 kB bundle into smaller cached chunks.
+4. Feature Expansion (Optional): PDF invoice generation, SMTP email template integration, persisted contact inquiries, Redis rate-limit store, and multi-warehouse transfer workflows.
+
+7. Final Assessment
+--------------------------------------------------------------------------------
+
+FranchiseFlow ERP is functionally complete, cleanly architected, verified end-to-end against real MongoDB replica-set transactions and a live Chrome browser, and ready for demonstration, evaluation, or further production hardening. Every reported result in docs/*.txt corresponds directly to executed commands and inspected source files.

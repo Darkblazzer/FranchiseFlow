@@ -1,0 +1,118 @@
+FranchiseFlow ERP Testing Documentation
+================================================================================
+
+This document describes the automated backend integration tests, live HTTP/RBAC smoke tests, end-to-end Chrome DevTools browser walkthrough, frontend build verification, and observed results for FranchiseFlow ERP.
+
+1. Testing Approach & Frameworks
+--------------------------------------------------------------------------------
+
+- Backend Integration Suite (server/tests/erp.test.js): Uses Vitest 2.1.9, Supertest 7, and mongodb-memory-server (MongoMemoryReplSet with count: 1) so every test executes real Express routes, real Mongoose models, and real MongoDB multi-document replica-set transactions without touching production/Atlas data.
+- Live API & RBAC Smoke Test: Native fetch script executed directly against the running backend (http://localhost:5000) backed by MongoDB Atlas and the running Vite frontend (http://127.0.0.1:5173).
+- Full Chrome End-to-End Browser Test: Executed via Chrome DevTools MCP across all four interfaces (Public Landing Page, Brand Owner, Franchisee Owner, and Employee), verifying rendering, navigation, charts, store switcher, live POS checkout, invoice modal, stock deduction, royalty accrual, employee clock-in, console logs, and network traffic.
+- Build & Syntax Checks: node --check on backend entry/script files and vite build on the React frontend.
+
+2. Automated Backend Business & Security Tests (server/tests/erp.test.js)
+--------------------------------------------------------------------------------
+
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| #  | Test Case                                                        | Status | Verified Behaviour                          |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 1  | TEST 1: Franchisee A cannot access Franchisee B stores           | PASS   | GET /api/stores/:storeB -> 403 Forbidden    |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 2  | TEST 2: Employee A cannot access Employee B personal records     | PASS   | GET /api/employees/:empB -> 403 Forbidden   |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 3  | TEST 3 & 4: Successful sale deducts exact stock & calculates     | PASS   | Subtotal 2000, Disc 200, Net 1800, GST 180, |
+|    | royalty excluding GST                                            |        | Total 1980, Royalty 180 (10% of 1800),      |
+|    |                                                                  |        | store stock decremented by 4 units          |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 4  | TEST 3b: Cancelled sale does not deduct inventory or generate    | PASS   | recordSaleRoyalty returns null; stock       |
+|    | royalty                                                          |        | balance unchanged                           |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 5  | TEST 5 & 6: PO does not increase store stock before receipt;     | PASS   | Approve reserves WH stock (90/10); dispatch |
+|    | partial receipt updates only accepted qty                        |        | leaves store stock unchanged; receipt (6    |
+|    |                                                                  |        | accepted / 2 rejected) -> PARTIALLY_RECEIVED|
+|    |                                                                  |        | and store stock increases by exactly +6     |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 6  | TEST 7: Royalty record cannot be generated twice for same sale   | PASS   | Repeated recordSaleRoyalty call keeps count |
+|    |                                                                  |        | == 1 (180 INR)                              |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 7  | TEST 8: Refund creates negative royalty adjustment using         | PASS   | Rate raised 10% -> 20%; refund of 1 unit    |
+|    | original rate and restocks inventory                             |        | used original 10% snapshot (-45 INR, NOT    |
+|    |                                                                  |        | -90 INR) and restocked +1 unit              |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 8  | TEST 9: Unauthorized role cannot access protected APIs           | PASS   | Franchisee -> /franchise-applications (403);|
+|    |                                                                  |        | Employee -> /royalties/summary (403)        |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+| 9  | TEST 10: Employee cannot approve their own leave application     | PASS   | POST /leaves/:id/review -> 403; status      |
+|    |                                                                  |        | remains PENDING                             |
++----+------------------------------------------------------------------+--------+---------------------------------------------+
+
+Result: 1 test file passed, 9 / 9 test blocks passed (covering all 10 required ERP rules) in 6.30s (tests 4452ms).
+
+3. How to Execute Tests & Builds
+--------------------------------------------------------------------------------
+
+Code (bash):
+  # Backend automated integration tests (in-memory MongoDB replica set)
+  cd server
+  npm test
+
+  # Backend seed verification (against configured MONGO_URI)
+  cd server
+  npm run seed
+
+  # Frontend production build
+  cd client
+  npm run build
+
+4. Actual Observed Verification Results
+--------------------------------------------------------------------------------
+
++------------------------------------+---------------------------+----------------------------------------------+
+| Check                              | Environment / Command     | Observed Outcome                             |
++------------------------------------+---------------------------+----------------------------------------------+
+| Backend Vitest + Supertest Suite   | server/ -> npm test       | PASS — 9 / 9 passed in 6.30s (real           |
+|                                    | (MongoMemoryReplSet)      | MongoDB replica-set transactions enabled).   |
++------------------------------------+---------------------------+----------------------------------------------+
+| Seed Script Execution              | server/ -> npm run seed   | PASS — Seeded cleanly on both                |
+|                                    |                           | MongoMemoryReplSet and live MongoDB Atlas    |
+|                                    |                           | (Transactions: ENABLED). Fixed an ObjectId   |
+|                                    |                           | reference equality bug discovered in review. |
++------------------------------------+---------------------------+----------------------------------------------+
+| Live API & RBAC Smoke Test         | localhost:5000 + Atlas +  | PASS — 41 / 41 checks passed across Health,  |
+|                                    | localhost:5173            | Brand Owner (14 endpoints), Franchisee A     |
+|                                    |                           | (14 endpoints + 403 check), Employee A1      |
+|                                    |                           | (6 endpoints + 403 check), and Frontend 200. |
++------------------------------------+---------------------------+----------------------------------------------+
+| Full Chrome E2E Browser Walkthrough| Chrome DevTools MCP       | PASS — 240 network requests, 0 API errors.   |
+|                                    | against 127.0.0.1:5173    | Verified landing page, Brand Owner (10       |
+|                                    |                           | routes + notifications), Franchisee (11      |
+|                                    |                           | routes, store switcher, live UPI POS sale    |
+|                                    |                           | INV-261224-D21CBB with -1 stock & +38.40 INR |
+|                                    |                           | royalty), and Employee (5 routes + clock-in).|
++------------------------------------+---------------------------+----------------------------------------------+
+| Royalty Reconciliation Check       | Live API post-fix check   | PASS — Dashboard pending (14097.37) ===      |
+|                                    |                           | /royalties/summary outstanding (14097.37),   |
+|                                    |                           | unappliedCredit: 921.44 explicitly surfaced. |
++------------------------------------+---------------------------+----------------------------------------------+
+| Frontend Production Build          | client/ -> npm run build  | PASS — 2132 modules transformed, built in    |
+|                                    |                           | 6.57s (dist/assets/index-DHQnDx2W.js).       |
++------------------------------------+---------------------------+----------------------------------------------+
+
+5. Defects Caught & Fixed During Browser Verification
+--------------------------------------------------------------------------------
+
+- Missing favicon.ico (404 console error) -> Fixed with inline SVG data-URI favicon in client/index.html.
+- Hero preview bar chart rendering blank on / -> Fixed by adding h-full justify-end to bar wrapper divs in LandingPage.jsx.
+- Royalty outstanding balance discrepancy between Dashboards (14,097.37) and /royalties (14,980.41) due to summing per-month clamped balances -> Unified in royaltyController.js with explicit unappliedCredit field displayed on RoyaltiesPage.jsx.
+- Non-sticky sidebar white gap on tall pages -> Fixed by applying bg-navy-900 to <aside> in DashboardLayout.jsx.
+- Single-store KPI label ("COMBINED SALES" while filtered) -> Fixed in FranchiseeDashboard.jsx to toggle between "Store Sales" and "Combined Sales".
+- Missing accessibility attributes -> Added htmlFor/id on login & contact inputs, autoComplete attributes, and aria-label on the header notification bell.
+
+6. Remaining Test Gaps
+--------------------------------------------------------------------------------
+
+- No automated frontend unit/component test suite (Vitest + React Testing Library) is configured in client/ yet.
+- No automated CI Playwright suite is configured in the repository.
+- Code coverage percentage reporting is not configured.
+- Endpoints such as POST /api/auth/register-franchise, forgot/reset password, Multer product image upload, CSV export streaming, and Socket.IO event delivery have not yet been added to server/tests/erp.test.js.
